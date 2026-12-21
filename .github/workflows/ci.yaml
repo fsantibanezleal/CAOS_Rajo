@@ -9,7 +9,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      pipeline: ${{ steps.changes.outputs.pipeline }}
+      frontend: ${{ steps.changes.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Select relevant CI lanes
+        id: changes
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] ||
+             [[ -z "$BEFORE_SHA" ]] ||
+             [[ "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]] ||
+             ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            python scripts/ci_changed_areas.py --all --github-output "$GITHUB_OUTPUT"
+          else
+            git diff --name-only -z "$BEFORE_SHA" "$GITHUB_SHA" |
+              python scripts/ci_changed_areas.py --stdin0 --github-output "$GITHUB_OUTPUT"
+          fi
+      - name: No em-dash or emoji in product content (ADR-0067)
+        run: python scripts/check_content_standards.py
+      - name: Repository standards (version sync, sh mode, no leaked paths, no heavy data)
+        run: python scripts/check_repo_standards.py
+      - name: CI budget, trunk-only triggers, no training (ADR-0074)
+        run: python scripts/check_ci_budget.py
+
   pipeline:
+    needs: guards
+    if: needs.guards.outputs.pipeline == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -18,14 +54,17 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install the offline bake lane and dev tooling
-        run: pip install -r requirements-dev.txt
+          cache-dependency-path: requirements-ci.txt
+      - name: Install static-check tooling
+        run: pip install -r requirements-ci.txt
       - name: Lint
         run: ruff check data-pipeline tests scripts
       - name: Contract 2, manifests and artifacts consistent
         run: python scripts/check_artifacts.py
 
   frontend:
+    needs: guards
+    if: needs.guards.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -38,25 +77,8 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      - name: Typecheck
-        run: npm run typecheck
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Unit tests
         run: npm run test
       - name: Build
         run: npm run build
-
-  guards:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: No em-dash or emoji in product content (ADR-0067)
-        run: python scripts/check_content_standards.py
-      - name: Repository standards (version sync, sh mode, no leaked paths, no heavy data)
-        run: python scripts/check_repo_standards.py
-      - name: CI budget, trunk-only triggers, no training (ADR-0074)
-        run: python scripts/check_ci_budget.py

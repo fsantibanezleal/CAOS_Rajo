@@ -1,0 +1,2 @@
+# The trunk CI Python lane is intentionally limited to static checks.
+ruff==0.15.4
